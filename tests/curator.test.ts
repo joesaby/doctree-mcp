@@ -16,7 +16,8 @@ import {
 } from "../src/curator";
 import type { WikiOptions } from "../src/curator";
 import type { IndexedDocument, TreeNode, DocumentMeta } from "../src/types";
-import { mkdtemp, rm, readFile } from "node:fs/promises";
+import { mkdtemp, rm, readFile, mkdir, symlink, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -415,6 +416,111 @@ describe("writeWikiEntry", () => {
       expect(store.hasDocument("docs:indexed")).toBe(true);
     } finally {
       await cleanup();
+    }
+  });
+});
+
+describe("writeWikiEntry hardening", () => {
+  let store: DocumentStore;
+  let root: string;
+  let outside: string;
+  let wiki: WikiOptions;
+
+  async function setup() {
+    const base = await mkdtemp(join(tmpdir(), "doctree-harden-"));
+    root = join(base, "wiki");
+    outside = join(base, "outside");
+    await mkdir(root, { recursive: true });
+    await mkdir(outside, { recursive: true });
+    store = new DocumentStore();
+    store.load([]);
+    wiki = { root, collectionName: "docs", duplicateThreshold: 0.35 };
+    return base;
+  }
+
+  test("refuses to write through a symlinked directory that leaves the root", async () => {
+    const base = await setup();
+    try {
+      await symlink(outside, join(root, "link"));
+      await expect(
+        writeWikiEntry(store, wiki, {
+          path: "link/pwned.md",
+          frontmatter: { title: "x" },
+          content: "# x",
+        })
+      ).rejects.toThrow(CuratorError);
+      expect(existsSync(join(outside, "pwned.md"))).toBe(false);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses to overwrite a symlinked file that leaves the root", async () => {
+    const base = await setup();
+    try {
+      await writeFile(join(outside, "target.md"), "original");
+      await symlink(join(outside, "target.md"), join(root, "note.md"));
+      await expect(
+        writeWikiEntry(store, wiki, {
+          path: "note.md",
+          frontmatter: { title: "x" },
+          content: "# x",
+          overwrite: true,
+        })
+      ).rejects.toThrow(CuratorError);
+      expect(await readFile(join(outside, "target.md"), "utf-8")).toBe("original");
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("refuses a dangling symlink pointing outside the root", async () => {
+    const base = await setup();
+    try {
+      await symlink(join(outside, "new.md"), join(root, "dangling.md"));
+      await expect(
+        writeWikiEntry(store, wiki, {
+          path: "dangling.md",
+          frontmatter: { title: "x" },
+          content: "# x",
+          overwrite: true,
+        })
+      ).rejects.toThrow(CuratorError);
+      expect(existsSync(join(outside, "new.md"))).toBe(false);
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("escapes quotes in frontmatter strings so values cannot inject keys", async () => {
+    const base = await setup();
+    try {
+      const result = await writeWikiEntry(store, wiki, {
+        path: "q.md",
+        frontmatter: { title: 'a", injected: "yes', tags: ['b"c'] },
+        content: "# q",
+      });
+      const text = await readFile(result.absolute_path, "utf-8");
+      expect(text).toContain('title: "a\\", injected: \\"yes"');
+      expect(text).not.toMatch(/^injected:/m);
+      expect(text).toContain('tags: ["b\\"c"]');
+    } finally {
+      await rm(base, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects carriage returns in frontmatter values", async () => {
+    const base = await setup();
+    try {
+      await expect(
+        writeWikiEntry(store, wiki, {
+          path: "cr.md",
+          frontmatter: { title: "a\rinjected: yes" },
+          content: "# x",
+        })
+      ).rejects.toThrow(CuratorError);
+    } finally {
+      await rm(base, { recursive: true, force: true });
     }
   });
 });

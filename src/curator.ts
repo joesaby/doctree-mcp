@@ -10,9 +10,9 @@
  * Write operations are gated behind WIKI_WRITE=1 env var.
  */
 
-import { resolve, dirname } from "node:path";
+import { resolve, dirname, relative, isAbsolute, sep } from "node:path";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, writeFile, lstat, realpath } from "node:fs/promises";
 import type { DocumentStore } from "./store";
 import { indexFile } from "./indexer";
 import { inferTypeFromPath } from "./indexer";
@@ -245,6 +245,9 @@ export async function writeWikiEntry(
   if (!input.path.endsWith(".md")) {
     throw new CuratorError("PATH_INVALID", "Path must end in .md");
   }
+  if (input.path.includes("\0")) {
+    throw new CuratorError("PATH_INVALID", "Path must not contain NUL bytes");
+  }
   if (input.path.includes("..")) {
     throw new CuratorError(
       "PATH_ESCAPE",
@@ -254,10 +257,17 @@ export async function writeWikiEntry(
 
   // 2. Resolve and verify containment
   const absolutePath = resolve(wiki.root, input.path);
-  if (!absolutePath.startsWith(resolve(wiki.root))) {
+  if (!isInside(resolve(wiki.root), absolutePath)) {
     throw new CuratorError(
       "PATH_ESCAPE",
       `Resolved path escapes wiki root: ${absolutePath}`
+    );
+  }
+  // Symlinks inside the root must not redirect the write outside it.
+  if (!(await staysInsideRoot(wiki.root, absolutePath))) {
+    throw new CuratorError(
+      "PATH_ESCAPE",
+      "Path resolves through a symbolic link outside the wiki root"
     );
   }
 
@@ -292,9 +302,9 @@ export async function writeWikiEntry(
   const fmLines = ["---"];
   for (const [key, value] of Object.entries(input.frontmatter)) {
     if (Array.isArray(value)) {
-      fmLines.push(`${key}: [${value.map((v) => `"${v}"`).join(", ")}]`);
+      fmLines.push(`${key}: [${value.map((v) => JSON.stringify(v)).join(", ")}]`);
     } else if (typeof value === "string") {
-      fmLines.push(`${key}: "${value}"`);
+      fmLines.push(`${key}: ${JSON.stringify(value)}`);
     } else {
       fmLines.push(`${key}: ${value}`);
     }
@@ -347,6 +357,42 @@ export async function writeWikiEntry(
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
+/** True when `target` is `root` or lies beneath it (separator-aware). */
+function isInside(root: string, target: string): boolean {
+  const rel = relative(root, target);
+  if (rel === "") return true;
+  return rel !== ".." && !rel.startsWith(".." + sep) && !isAbsolute(rel);
+}
+
+/**
+ * Resolve symlinks on the nearest existing ancestor of `target` (or on
+ * `target` itself if present, including dangling links) and confirm the
+ * real location is still within the real wiki root.
+ */
+async function staysInsideRoot(root: string, target: string): Promise<boolean> {
+  let realRoot: string;
+  try {
+    realRoot = await realpath(resolve(root));
+  } catch {
+    return true; // root does not exist yet; nothing can be redirected
+  }
+  let probe = target;
+  for (;;) {
+    try {
+      await lstat(probe);
+      try {
+        return isInside(realRoot, await realpath(probe));
+      } catch {
+        return false; // dangling symlink
+      }
+    } catch {
+      const parent = dirname(probe);
+      if (parent === probe) return false;
+      probe = parent;
+    }
+  }
+}
+
 function validateFrontmatter(fm: Record<string, unknown>): void {
   const keyPattern = /^[a-zA-Z][\w-]*$/;
   for (const [key, value] of Object.entries(fm)) {
@@ -370,7 +416,7 @@ function validateFrontmatter(fm: Record<string, unknown>): void {
             `Array values in frontmatter must be strings. Key "${key}" has non-string item.`
           );
         }
-        if (item.includes("\n")) {
+        if (item.includes("\n") || item.includes("\r")) {
           throw new CuratorError(
             "FRONTMATTER_INVALID",
             `Frontmatter values must not contain newlines. Key "${key}".`
@@ -378,7 +424,7 @@ function validateFrontmatter(fm: Record<string, unknown>): void {
         }
       }
     } else if (typeof value === "string") {
-      if (value.includes("\n")) {
+      if (value.includes("\n") || value.includes("\r")) {
         throw new CuratorError(
           "FRONTMATTER_INVALID",
           `Frontmatter values must not contain newlines. Key "${key}".`
