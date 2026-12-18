@@ -34,6 +34,12 @@ if (docsGlob) {
   }
 }
 
+// Exclude globs: DOCS_EXCLUDE=_state/**,drafts/**
+const docsExclude = (process.env.DOCS_EXCLUDE ?? "").split(",").map(p => p.trim()).filter(Boolean);
+if (docsExclude.length > 0) {
+  for (const collection of config.collections) collection.exclude_patterns = docsExclude;
+}
+
 const PORT = parseInt(process.env.PORT || "3100");
 
 const store = new DocumentStore();

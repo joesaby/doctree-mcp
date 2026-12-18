@@ -29,6 +29,13 @@ export interface TreeNode {
   word_count: number;
   line_start: number;
   line_end: number;
+  /**
+   * Markdown nodes: the raw file lines under the heading (line_start + 1
+   * through line_end; from line_start for a level-0 document root). grep
+   * scans this so line numbers match the file; `content` stays the
+   * rendered text BM25 indexes.
+   */
+  source?: string;
 }
 
 /** Compact tree representation for agent consumption (no content) */
@@ -143,6 +150,9 @@ export interface SearchResult {
   node_id: string;
   node_title: string;
   level: number;
+  /** File line range of the matched section (1-based; frontmatter counted). */
+  line_start: number;
+  line_end: number;
   snippet: string; // best region chosen by density (Pagefind excerpt algorithm)
   score: number; // BM25 relevance score (× collection weight)
   match_positions: number[]; // word positions of all matches in node
@@ -260,6 +270,9 @@ export interface CollectionConfig {
   weight: number; // multiplied into BM25 scores. Pagefind's indexWeight equivalent.
   glob_pattern?: string;
   glob_patterns?: string[];
+  /** Globs (root-relative) of files to leave out of the index, applied
+   *  after glob_pattern(s), e.g. `_state/**` or `drafts/**`. */
+  exclude_patterns?: string[];
 }
 
 /** Main configuration */
