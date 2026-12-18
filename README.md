@@ -151,6 +151,10 @@ search_documents("auth", filters: { type: "runbook", tags: ["production"] })
 | `DOCS_GLOB` | `**/*.md` | Comma-separated globs (`**/*.md,**/*.csv,**/*.jsonl`) |
 | `DOCS_ROOTS` | — | Weighted multi-collection (`./wiki:1.0,./rfcs:0.5`) |
 | `PORT` | `3100` | HTTP mode port |
+| `HOST` | `127.0.0.1` | HTTP mode bind address (set `0.0.0.0` to expose; Docker image does) |
+| `MCP_AUTH_TOKEN` | _(unset)_ | If set, `/mcp` requires `Authorization: Bearer <token>`. Required for `WIKI_WRITE=1` on a non-loopback `HOST` |
+| `MCP_ALLOWED_ORIGINS` | _(empty)_ | Comma-separated browser origins allowed to call `/mcp` (requests without an Origin header are unaffected) |
+| `MCP_MAX_BODY_BYTES` | `1048576` | Maximum HTTP request body size |
 | `WIKI_WRITE` | *(unset)* | `1` enables write tools |
 | `GLOSSARY_PATH` | `$DOCS_ROOT/glossary.json` | Query-expansion glossary |
 

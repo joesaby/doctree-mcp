@@ -191,6 +191,45 @@ describe("grepDocuments: regex mode", () => {
     ).toThrow(/backtracking/);
   });
 
+  test("rejects ReDoS shapes the simple nested-quantifier check misses", () => {
+    for (const pattern of [
+      "(a|a)*b",
+      "(a|aa)+$",
+      "((a+))+b",
+      "(?:a+)+b",
+      "(a?a?)+b",
+      "(a+)\\1",
+      "x(a|b+)*y",
+      "(a+){2,}b",
+    ]) {
+      expect(() => store.grepDocuments({ pattern, regex: true })).toThrow(
+        /backtracking/
+      );
+    }
+  });
+
+  test("rejects over-long regex patterns", () => {
+    expect(() =>
+      store.grepDocuments({ pattern: "a".repeat(1001), regex: true })
+    ).toThrow(/backtracking/);
+  });
+
+  test("still allows ordinary regexes", () => {
+    for (const pattern of [
+      "E\\d{3}",
+      "foo|bar",
+      "(foo|bar)",
+      "(foo|bar)?baz",
+      "(?:ab){2}",
+      "^\\s*#+ \\w+",
+      "[(a+)+]",
+      "https?://\\S+",
+      "(\\d{1,3}\\.){3}\\d{1,3}",
+    ]) {
+      expect(() => store.grepDocuments({ pattern, regex: true })).not.toThrow();
+    }
+  });
+
   test("allows the same 'dangerous' string in literal mode", () => {
     const outcome = store.grepDocuments({ pattern: "(a+)+b", regex: false });
     expect(outcome.hits).toHaveLength(0);

@@ -18,6 +18,13 @@ import type { IndexConfig } from "./types";
 import type { WikiOptions } from "./curator";
 import { registerTools } from "./tools";
 import { registerPrompts } from "./prompts";
+import {
+  checkMcpRequest,
+  guardOptionsFromEnv,
+  isLoopbackHost,
+  resolveHost,
+  resolveMaxBodyBytes,
+} from "./http-security";
 
 const docs_root = process.env.DOCS_ROOT || "./docs";
 const config: IndexConfig = singleRootConfig(docs_root);
@@ -41,6 +48,11 @@ if (docsExclude.length > 0) {
 }
 
 const PORT = parseInt(process.env.PORT || "3100");
+// Loopback by default; set HOST=0.0.0.0 to expose the server (and set
+// MCP_AUTH_TOKEN when you do).
+const HOST = resolveHost(process.env);
+const guard = guardOptionsFromEnv(process.env);
+
 
 const store = new DocumentStore();
 
@@ -56,6 +68,13 @@ if (process.env.WIKI_WRITE === "1") {
       process.env.WIKI_DUPLICATE_THRESHOLD || "0.35"
     ),
   };
+}
+
+if (wiki && !isLoopbackHost(HOST) && !guard.authToken) {
+  console.error(
+    "Refusing to start: WIKI_WRITE=1 on a non-loopback HOST requires MCP_AUTH_TOKEN."
+  );
+  process.exit(1);
 }
 
 async function main() {
@@ -87,6 +106,8 @@ async function main() {
 
   Bun.serve({
     port: PORT,
+    hostname: HOST,
+    maxRequestBodySize: resolveMaxBodyBytes(process.env),
     async fetch(req) {
       const url = new URL(req.url);
 
@@ -100,21 +121,29 @@ async function main() {
 
       // MCP endpoint
       if (url.pathname === "/mcp") {
-        const server = createMcpServer(store, wiki);
-        const transport = new WebStandardStreamableHTTPServerTransport({
-          sessionIdGenerator: undefined, // stateless
-        });
+        const rejected = checkMcpRequest(req, guard);
+        if (rejected) return rejected;
+        try {
+          const server = createMcpServer(store, wiki);
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            sessionIdGenerator: undefined, // stateless
+          });
 
-        await server.connect(transport);
-        return transport.handleRequest(req);
+          await server.connect(transport);
+          return await transport.handleRequest(req);
+        } catch (err: any) {
+          // Log details server-side; do not leak internals to the client.
+          console.error(`MCP request failed: ${err?.message ?? err}`);
+          return new Response("Internal Server Error", { status: 500 });
+        }
       }
 
       return new Response("Not Found", { status: 404 });
     },
   });
 
-  console.log(`MCP HTTP server running on http://localhost:${PORT}/mcp`);
-  console.log(`Health check: http://localhost:${PORT}/health`);
+  console.log(`MCP HTTP server running on http://${HOST}:${PORT}/mcp`);
+  console.log(`Health check: http://${HOST}:${PORT}/health`);
 }
 
 /** Factory: creates a configured MCP server instance with all tools */

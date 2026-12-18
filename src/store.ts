@@ -1079,18 +1079,106 @@ export class DocumentStore {
 // patterns and so we can apply cheap static guards before running the
 // regex against the corpus.
 
-// Cheap static guards against the most common catastrophic-backtracking shapes.
-// Not exhaustive (static ReDoS detection is undecidable in general), but blocks
-// the patterns most likely to hang the scan: lookarounds and a group that
-// contains a quantifier and is itself quantified, e.g. (a+)+ or (a*b)+.
-const DANGEROUS_PATTERN =
-  /(\(\?[=!])|(\(\?<[=!])|(\([^)]*[*+?}][^)]*\)\s*[*+{?])/;
+// Static guards against catastrophic-backtracking shapes. Not exhaustive
+// (static ReDoS detection is undecidable in general), but rejects:
+//   - lookarounds and backreferences
+//   - an unboundedly repeated group (`*`, `+`, `{n,}`) whose body contains
+//     another quantifier or an alternation, however deeply nested:
+//     (a+)+  (a|a)*  ((a+))+  (a?a?)+
+// The scan's wall-clock budget is only checked between lines, so a single
+// runaway match cannot be interrupted; this check has to stop it up front.
+const MAX_REGEX_PATTERN_LENGTH = 1000;
+
+function hasUnsafeRegexShape(pattern: string): boolean {
+  interface Frame { quant: boolean; alt: boolean }
+  const stack: Frame[] = [];
+  const top = (): Frame | undefined => stack[stack.length - 1];
+  let prevWasQuantifier = false;
+
+  for (let i = 0; i < pattern.length; i++) {
+    const c = pattern[i];
+    if (c === "\\") {
+      const n = pattern[i + 1] ?? "";
+      if (/[1-9k]/.test(n)) return true; // backreference
+      i++;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (c === "[") {
+      i++;
+      while (i < pattern.length && pattern[i] !== "]") {
+        if (pattern[i] === "\\") i++;
+        i++;
+      }
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (c === "(") {
+      if (pattern[i + 1] === "?") {
+        const n = pattern[i + 2];
+        if (n === "=" || n === "!") return true;
+        if (n === "<" && (pattern[i + 3] === "=" || pattern[i + 3] === "!")) return true;
+        if (n === ":") i += 2;
+        else if (n === "<") {
+          const end = pattern.indexOf(">", i);
+          if (end === -1) return false; // invalid; RegExp() will report it
+          i = end;
+        }
+      }
+      stack.push({ quant: false, alt: false });
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (c === ")") {
+      const frame = stack.pop();
+      if (!frame) return false; // unbalanced; RegExp() will report it
+      const rest = pattern.slice(i + 1);
+      const unbounded = /^(?:[*+]|\{\d+,\})/.test(rest);
+      if (unbounded && (frame.quant || frame.alt)) return true;
+      const parent = top();
+      if (parent) {
+        parent.quant ||= frame.quant || unbounded || /^[?{]/.test(rest);
+        parent.alt ||= frame.alt;
+      }
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (c === "|") {
+      const f = top();
+      if (f) f.alt = true;
+      prevWasQuantifier = false;
+      continue;
+    }
+    if (c === "*" || c === "+" || (c === "?" && !prevWasQuantifier)) {
+      const f = top();
+      if (f) f.quant = true;
+      prevWasQuantifier = true;
+      continue;
+    }
+    if (c === "{") {
+      const m = /^\{\d+(?:,\d*)?\}/.exec(pattern.slice(i));
+      if (m) {
+        const f = top();
+        if (f) f.quant = true;
+        i += m[0].length - 1;
+        prevWasQuantifier = true;
+        continue;
+      }
+    }
+    prevWasQuantifier = false;
+  }
+  return false;
+}
 
 function compileGrepRegex(opts: GrepOptions): RegExp {
   const src = opts.regex ? opts.pattern : escapeRegex(opts.pattern);
-  if (opts.regex && DANGEROUS_PATTERN.test(opts.pattern)) {
+  if (
+    opts.regex &&
+    (opts.pattern.length > MAX_REGEX_PATTERN_LENGTH ||
+      hasUnsafeRegexShape(opts.pattern))
+  ) {
     throw new Error(
-      "Pattern contains constructs that can cause catastrophic backtracking (nested quantifiers or lookarounds). Use a simpler regex, or pass regex=false for literal matching."
+      "Pattern contains constructs that can cause catastrophic backtracking (nested quantifiers, repeated alternation, backreferences or lookarounds). Use a simpler regex, or pass regex=false for literal matching."
     );
   }
   try {
