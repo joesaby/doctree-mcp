@@ -27,7 +27,7 @@ import type {
   GrepOutcome,
 } from "./types";
 import { DEFAULT_RANKING } from "./types";
-import { extractGlossaryEntries } from "./indexer";
+import { extractGlossaryEntries, log } from "./indexer";
 
 export class DocumentStore {
   private docs: Map<string, IndexedDocument> = new Map();
@@ -92,7 +92,7 @@ export class DocumentStore {
     this.buildRefMap();
     this.buildRowIndex();
 
-    console.log(
+    log(
       `Store loaded: ${this.docs.size} docs, ${this.totalNodes} nodes, ` +
         `${this.index.size} terms, ${this.filters.size} facet keys, ` +
         `avg node length: ${this.avgNodeLength.toFixed(0)} tokens`
@@ -189,7 +189,7 @@ export class DocumentStore {
       }
     }
     if (this.glossary.size > 0) {
-      console.log(`Glossary loaded: ${Object.keys(entries).length} entries → ${this.glossary.size} expansion mappings`);
+      log(`Glossary loaded: ${Object.keys(entries).length} entries → ${this.glossary.size} expansion mappings`);
     }
   }
 
@@ -672,6 +672,8 @@ export class DocumentStore {
         node_id: entry.node_id,
         node_title: node.title,
         level: node.level,
+        line_start: node.line_start,
+        line_end: node.line_end,
         snippet,
         score: entry.score,
         match_positions: entry.positions.sort((a, b) => a - b),
@@ -858,7 +860,7 @@ export class DocumentStore {
       }
     }
     if (added > 0) {
-      console.log(`Auto-glossary: ${added} entries extracted from content`);
+      log(`Auto-glossary: ${added} entries extracted from content`);
     }
   }
 
@@ -881,7 +883,7 @@ export class DocumentStore {
       }
     }
     if (this.rowIndex.size > 0) {
-      console.log(`Row index: ${this.rowIndex.size} keys from structured data`);
+      log(`Row index: ${this.rowIndex.size} keys from structured data`);
     }
   }
 
@@ -938,8 +940,14 @@ export class DocumentStore {
 
       for (const node of doc.tree) {
         nodesScanned++;
-        if (!node.content) continue;
-        const lines = node.content.split("\n");
+        const text = node.source ?? node.content;
+        if (!text) continue;
+        const lines = text.split("\n");
+        // Markdown nodes carry raw source lines starting after the heading
+        // (at line_start for a level-0 root); other nodes keep the old rule.
+        const firstLine = node.source !== undefined && node.level === 0
+          ? node.line_start
+          : node.line_start + 1;
 
         for (let i = 0; i < lines.length; i++) {
           if (++linesSinceCheck >= CLOCK_CHECK_EVERY) {
@@ -957,8 +965,7 @@ export class DocumentStore {
             file_path: doc.meta.file_path,
             node_id: node.node_id,
             node_title: node.title,
-            // node.line_start is the heading line; content begins on the next
-            line_no: node.line_start + 1 + i,
+            line_no: firstLine + i,
             line: lines[i],
             context_before: lines.slice(Math.max(0, i - context), i),
             context_after: lines.slice(i + 1, i + 1 + context),

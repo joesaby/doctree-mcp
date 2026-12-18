@@ -1,0 +1,29 @@
+---
+title: Component page
+---
+import { Aside } from '@astrojs/starlight/components';
+import {
+  Tabs,
+  TabItem,
+} from '@astrojs/starlight/components';
+export const meta = { owner: 'arch' };
+
+# Component page
+
+{/* reviewer note: keep this short */}
+
+<Aside type="note">
+Number porting runs through the carrier gateway before activation.
+</Aside>
+
+## Example
+
+```js
+import gateway from 'carrier-gateway';
+```
+
+<Tabs>
+<TabItem label="One">
+Tab prose about provisioning windows.
+</TabItem>
+</Tabs>
